@@ -55,7 +55,7 @@ jobs:
       - name: Run training job in prod
         id: train
         run: |
-          JOB_NAME="diabetes-train-prod-${{ github.run_id }}"
+          JOB_NAME="diabetes-train-prod-${{ github.run_id }}-${{ github.run_attempt }}"
           echo "Running Azure ML job in prod: $JOB_NAME"
           az ml job create \
             -f src/job.yml \
@@ -65,9 +65,21 @@ jobs:
 
           echo "job_name=$JOB_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Stream prod training job
+      - name: Wait for prod training job
         run: |
-          az ml job stream --name "${{ steps.train.outputs.job_name }}"
+          JOB_NAME="${{ steps.train.outputs.job_name }}"
+          # Streaming is best effort: it reads logs from workspace storage and can fail
+          # even when the job itself succeeds. The job status below is what counts.
+          az ml job stream --name "$JOB_NAME" || echo "Log streaming failed; polling job status instead."
+          while true; do
+            STATUS=$(az ml job show --name "$JOB_NAME" --query status -o tsv)
+            echo "Job status: $STATUS"
+            case "$STATUS" in
+              Completed) break ;;
+              Failed|Canceled|NotResponding) exit 1 ;;
+            esac
+            sleep 30
+          done
 
       - name: Download prod training outputs
         id: download
